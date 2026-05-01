@@ -1,11 +1,11 @@
 {
   "expo": {
-    "name": "gps_app_2",
-    "slug": "gps_app_2",
+    "name": "gps_app_3",
+    "slug": "gps_app_3",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
-    "scheme": "gpsapp2",
+    "scheme": "gpsapp3",
     "userInterfaceStyle": "automatic",
     "newArchEnabled": true,
     "ios": {
