@@ -68,10 +68,18 @@ export const TrackProvider = ({ children }: { children: React.ReactNode }) => {
     }));
   };
 
+  // --- ÚJ: PÁLYA IMPORTÁLÁSA BÓJÁKKAL EGYÜTT ---
+  const importTrack = (name: string, importedBuoys: Buoy[]) => {
+    const newTrack: Track = { id: Date.now().toString(), name, buoys: importedBuoys };
+    setTracks([...tracks, newTrack]);
+    setActiveTrackId(newTrack.id); // Rögtön aktívvá is tesszük
+  };
+
+
   return (
     <TrackContext.Provider value={{ 
       tracks, activeTrackId, setActiveTrackId, 
-      addTrack, deleteTrack, 
+      addTrack, deleteTrack, importTrack,
       addBuoyToTrack, deleteBuoyFromTrack, toggleBuoyPlaced 
     }}>
       {children}
