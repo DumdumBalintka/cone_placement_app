@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { StyleSheet, Text, View, TextInput, TouchableOpacity, ScrollView, Alert } from 'react-native';
 import { router } from 'expo-router';
 import * as DocumentPicker from 'expo-document-picker';
-import * as FileSystem from 'expo-file-system';
+import * as FileSystem from 'expo-file-system/legacy';
 import * as Location from 'expo-location'; // Szükség lesz a jelenlegi helyzetre az X/Y importnál
 import { useTracks, BuoyColor, Buoy } from '../../context/TrackContext';
 
@@ -19,7 +19,6 @@ export default function SettingsScreen() {
   // --- ÚJ: CSV IMPORTÁLÓ LOGIKA ---
   const handleImportCSV = async () => {
     try {
-      // 1. Fájl kiválasztása
       const result = await DocumentPicker.getDocumentAsync({
         type: ['text/csv', 'text/comma-separated-values', '*/*'],
         copyToCacheDirectory: true,
@@ -28,44 +27,38 @@ export default function SettingsScreen() {
       if (result.canceled) return;
 
       const fileUri = result.assets[0].uri;
-      const fileName = result.assets[0].name.replace(/\.[^/.]+$/, ""); // Kiterjesztés eltávolítása a névhez
+      const fileName = result.assets[0].name.replace(/\.[^/.]+$/, "");
       
-      // 2. Fájl tartalmának beolvasása és megtisztítása az Exceles "szeméttől"
+      // Fájl beolvasása a legacy API-val
       const fileContent = await FileSystem.readAsStringAsync(fileUri);
       
-      // Eltüntetjük a láthatatlan BOM karaktert és a Windows-os (\r) sortöréseket!
-      const cleanContent = fileContent.replace(/^\uFEFF/, '').replace(/\r/g, '');
+      // Megtisztítjuk az Exceltől származó szemetet (BOM, idézőjelek, windows sortörések)
+      const cleanContent = fileContent.replace(/^\uFEFF/, '').replace(/\r/g, '').replace(/"/g, '');
       const lines = cleanContent.split('\n').map(l => l.trim()).filter(l => l.length > 0);
 
       if (lines.length < 2) {
-        Alert.alert('Hiba', 'A CSV fájl üres, vagy nincs benne adat.');
+        Alert.alert('Hiba', 'A CSV fájl üres.');
         return;
       }
 
-      // 3. Fejléc elemzése (Automatikusan eldönti a típust)
-      const headerRow = lines[0].toLowerCase();
-      // Eltávolítjuk az esetlegesen a sor legvégén lévő üres pontosvesszőket
-      const cleanHeaderRow = headerRow.replace(/[;,]+$/, '');
-      const headers = cleanHeaderRow.split(';').length > 1 ? cleanHeaderRow.split(';') : cleanHeaderRow.split(','); // Támogatja a pontosvesszős és vesszős CSV-t is
+      // Fejléc és elválasztó meghatározása
+      const headerLine = lines[0].toLowerCase();
+      const separator = headerLine.includes(';') ? ';' : ','; 
+      const headers = headerLine.split(separator).map(h => h.trim());
+
+      // A TE LOGIKÁD: Ha nincs benne "lat", akkor xy-ként kezeljük!
+      const isXY = !headers.includes('lat');
       
-      const isXY = headers.includes('x') && headers.includes('y');
-      
-      // Oszlopok indexének megkeresése
       const idIdx = headers.indexOf('id');
       const colorIdx = headers.indexOf('color');
-      const latIdx = headers.indexOf('lat');
-      const lonIdx = headers.indexOf('lon');
-      const xIdx = headers.indexOf('x');
-      const yIdx = headers.indexOf('y');
-
+      
       let originLat = 0;
       let originLon = 0;
 
-      // Ha X/Y típusú, lekérjük a JELENLEGI pozíciót a (0,0) origóhoz
       if (isXY) {
         let { status } = await Location.requestForegroundPermissionsAsync();
         if (status !== 'granted') {
-          Alert.alert('Hiba', 'A helymeghatározás szükséges az X/Y koordináták átszámításához!');
+          Alert.alert('Hiba', 'Helymeghatározás kell az X/Y számításhoz!');
           return;
         }
         const currentLocation = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High });
@@ -75,35 +68,37 @@ export default function SettingsScreen() {
 
       const importedBuoys: Buoy[] = [];
 
-      // 4. Sorok feldolgozása
       for (let i = 1; i < lines.length; i++) {
-        const cols = lines[i].split(';').length > 1 ? lines[i].split(';') : lines[i].split(',');
-        if (cols.length < 3) continue;
-
+        const cols = lines[i].split(separator).map(c => c.trim());
+        if (cols.length < 2) continue; // Üres sorok átugrása
+        
         let finalLat = 0;
         let finalLon = 0;
         
-        // Szín validálása (ha rossz a szín a csv-ben, kék lesz)
-        const rawColor = colorIdx !== -1 && cols[colorIdx] ? cols[colorIdx].trim().toLowerCase() : 'blue';
+        const rawColor = colorIdx !== -1 && cols[colorIdx] ? cols[colorIdx].toLowerCase() : 'blue';
         const validColor = ['blue', 'yellow', 'orange'].includes(rawColor) ? rawColor : 'blue';
-        const buoyId = idIdx !== -1 && cols[idIdx] ? cols[idIdx].trim() : `${Date.now()}-${i}`;
+        const buoyId = idIdx !== -1 && cols[idIdx] ? cols[idIdx] : `${Date.now()}-${i}`;
 
         if (isXY) {
-          // 2. TÍPUS: X/Y-ból Lat/Lon
-          const x = parseFloat(cols[xIdx].replace(',', '.')); // X = Kelet-Nyugat (Méter)
-          const y = parseFloat(cols[yIdx].replace(',', '.')); // Y = Észak-Dél (Méter)
+          // Ha X/Y, feltételezzük, hogy az X és Y koordináták valahol ott vannak (pl. 2. és 3. oszlop)
+          const xIdx = headers.indexOf('x') !== -1 ? headers.indexOf('x') : 1;
+          const yIdx = headers.indexOf('y') !== -1 ? headers.indexOf('y') : 2;
+
+          const x = parseFloat(cols[xIdx]?.replace(',', '.') || '0');
+          const y = parseFloat(cols[yIdx]?.replace(',', '.') || '0');
           
           if (isNaN(x) || isNaN(y)) continue;
 
-          // Visszafelé-trigonometria a radar képletünk alapján:
-          // dy = (lat2 - lat1) * 111320  =>  lat2 = lat1 + (dy / 111320)
-          // dx = (lon2 - lon1) * (111320 * cos(lat1))  =>  lon2 = lon1 + (dx / (111320 * cos(lat1)))
           finalLat = originLat + (y / 111320);
           finalLon = originLon + (x / (111320 * Math.cos(originLat * Math.PI / 180)));
         } else {
-          // 1. TÍPUS: Sima Lat/Lon
-          finalLat = parseFloat(cols[latIdx].replace(',', '.'));
-          finalLon = parseFloat(cols[lonIdx].replace(',', '.'));
+          // Ha Lat/Lon
+          const latIndex = headers.indexOf('lat') !== -1 ? headers.indexOf('lat') : 1;
+          const lonIndex = headers.indexOf('lon') !== -1 ? headers.indexOf('lon') : 2;
+
+          finalLat = parseFloat(cols[latIndex]?.replace(',', '.') || '0');
+          finalLon = parseFloat(cols[lonIndex]?.replace(',', '.') || '0');
+          
           if (isNaN(finalLat) || isNaN(finalLon)) continue;
         }
 
@@ -112,17 +107,16 @@ export default function SettingsScreen() {
           lat: finalLat,
           lon: finalLon,
           color: validColor as BuoyColor,
-          placed: false // Alapértelmezetten nincs lerakva
+          placed: false
         });
       }
 
-      // 5. Pálya létrehozása a fájl nevével és a bójákkal
       importTrack(fileName, importedBuoys);
-      Alert.alert('Sikeres Import', `${importedBuoys.length} bója betöltve a(z) "${fileName}" nevű pályára!`);
+      Alert.alert('Sikeres Import', `${importedBuoys.length} bója betöltve mint ${isXY ? 'X/Y' : 'Lat/Lon'} pálya!`);
 
     } catch (error) {
       console.error(error);
-      Alert.alert('Hiba', 'Nem sikerült beolvasni a CSV fájlt.');
+      Alert.alert('Hiba', 'Nem sikerült beolvasni a fájlt.');
     }
   };
 
